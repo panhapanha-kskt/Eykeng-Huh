@@ -6,7 +6,6 @@
 
 **Autonomous penetration testing that keeps its receipts.**
 
-
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
@@ -17,7 +16,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [How to use](#how-to-use-artex) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Features](#features) · [Installation](#installation) · [Configuration](#configuration) · [Operations](#operations) · [Security](#security)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
@@ -44,69 +43,240 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ---
 
-> **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
-> setup, the first login with the setup token, and fixes for the most common installation errors.
-
 ## Quick start
+
+You need Docker with the Compose v2 and buildx plugins, and an LLM API key or a local Ollama. The key
+can be added later in the UI.
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (and optionally an LLM key)
+cp .env.example .env && chmod 600 .env
+
+# Generate the two required secrets
+sed -i.bak \
+  -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" \
+  -e "s|^ARTEX_RUNNER_TOKEN=.*|ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)|" .env && rm .env.bak
+
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d            # starts PostgreSQL, the panel and the runner
-```
-
-The `artex-worker` and `artex-egress-proxy` images are build-only services: the runner
-instantiates them per task from the Docker socket, and a plain `docker compose up -d --build`
-does not build them, so the first task of a fresh install would fail with
-`No such image: artex-egress-proxy:local` (#900).
-
-Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
-printed at startup:
-
-```bash
 docker compose logs artex | grep "Setup token"
 ```
 
-> **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
-> run the two build commands above, then start with
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
-> `artex` container crash-loops on the isolation self-test. See
-> [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
+Open **http://localhost:8787**, paste the setup token and choose a password. Then follow
+[How to use ARTEX](#how-to-use-artex).
 
-> Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex`; `0.7.1` and later pull anonymously. For pulling the
-> prebuilt image and all other installation paths (script, binaries, source, release archives),
-> see [Installation](#installation).
+Both build commands are needed. The runner starts `artex-worker` and `artex-egress-proxy` once per
+task, and a plain `docker compose up -d --build` skips them.
+
+> **Prefer a script?** `./install.sh` does all of this and can install Docker for you.
+>
+> **On Docker Desktop (Windows or macOS)**, start with
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d` instead, or the `artex`
+> container crash-loops on its isolation self-test. See
+> [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
+>
+> **No checkout?** Use the [prebuilt images](#compose-stack-from-the-prebuilt-image).
+>
+> Stuck on a step? [INSTALL.md](INSTALL.md) covers the most common installation errors.
 
 ---
 
-## Multi-provider workers
+## How to use ARTEX
 
-In **System → LLM**, configure the profiles you want to use. In **System → Settings**,
-set the concurrent worker count to at least **2** before starting a task (the count
-applies to subsequently started tasks). In **System → Agents → Worker**, leave the
-model set to follow the task; a fixed Worker model takes precedence over rotation.
+From first login to a finished report. Menu names below match the sidebar.
 
-When creating a task, select both profiles in **LLM config chain**, arrange their
-order, and enable **Enable multi-LLM worker rotation**. For an existing task, open
-its LLM config control, change the switch or profile order, and save.
+> [!IMPORTANT]
+> Test only systems you own or have written permission to test. See
+> [License and disclaimer](#license-and-disclaimer).
 
-Rotation assigns successive worker intents A, B, A, B, regardless of completion
-order. Separate intents can run concurrently on different providers; each intent
-keeps its selected provider unless it fails over. Planner and other unbound roles
-continue using the task's current profile. Turning rotation off restores ordered
-task-level failover. An excluded provider is skipped, so an intent pinned to an
-exhausted profile falls back to the task's current profile instead of retrying it;
-rotation keeps cycling the whole list and does not rebalance around a dead provider.
-Saving the chain resets their failure state. Changes do not interrupt in-flight
-calls. The rotation cursor starts again after a server restart and saving the chain
-does not reset it; the profile order and switch remain persisted.
+### 1. Sign in
 
-The task creation and `PUT /api/tasks/{id}/llm` APIs accept `llm_rotate: true` alongside
-the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its value.
+Open **http://localhost:8787**. The first visit goes to `/setup`: paste the setup token from the
+logs and choose a password of at least 12 characters. The username is always `ARTEX`. A session
+lasts 7 days.
+
+### 2. Connect a model
+
+Nothing is explored until a model is connected.
+
+1. Open **AI & Tools → LLM** and create a profile.
+2. Pick the **Format** (Anthropic, OpenAI, OpenAI Responses, Ollama or Bedrock gateway), then enter
+   the base URL and API key. Press **↻** next to *Model* to load the model list.
+3. Press **Test connection**, then save.
+4. Press **Set as active** on the profile's card. New profiles are not activated automatically.
+
+Base URL rules and local models are covered under [LLM providers](#llm-providers).
+
+### 3. Create a task
+
+Open **Engagements → Tasks → New task**.
+
+| Field | What to write |
+| --- | --- |
+| **Name** | Optional label, for example `Shop staging - May` |
+| **Description** | Background, rules of engagement, what is off limits |
+| **Goal** | The target and what counts as success. At least 80 characters, and it must name a URL, domain, IP or path |
+| **Linked company asset scope** | Optional. Reuses the assets and scope of a saved company |
+| **Test accounts** | Optional logins the agent may use on the target |
+| **LLM config chain** | Optional. Several profiles give you failover or rotation |
+| **Advanced settings** | Timeout, task mode, target gate, Turbo mode |
+
+A goal that works:
+
+```text
+Test https://shop.staging.example.com for broken access control. Success means showing,
+with a captured request and response, that one customer can read another customer's order.
+```
+
+`Hack example.com` is rejected because it is too short. For work with no target, such as reviewing
+source code you uploaded, put the literal marker `[targetless]` in the goal.
+
+**Task mode** decides when the task ends. *Goal* stops once the goals are proven. *Coverage* works
+through the whole attack surface for a chosen risk profile.
+
+### 4. Approve the scope
+
+**A task with no approved scope has no network access.** The sandbox proxy refuses every connection
+until you approve a target, so do this right after creating the task:
+
+- When the **Scope approval needed** banner appears, check each target, then press **Approve** or
+  **Approve all**; or
+- Open the task's **Overview → Test scope** and add the domain, IP or CIDR yourself.
+
+An approved domain includes its subdomains and every port, for that task only. Assets the agent
+discovers are never approved on their own.
+
+### 5. Watch and steer
+
+Open the task to follow it live:
+
+| Tab | Use it to |
+| --- | --- |
+| **Sessions** | Read each agent's steps and tool calls; message the main agent or a running worker |
+| **Overview** | Manage goals, scope, the target gate and Turbo mode |
+| **Exploration graph** | See what was tried, what it produced and why |
+| **Findings** | Review the vulnerabilities found so far |
+| **Asset coverage** | See which in-scope assets are still untested |
+| **Interception approval** | Allow or deny actions waiting for you |
+| **Report** | Read the Markdown report |
+
+Use **Pause task** and **Resume task** at any time. To correct course, message the main agent in
+plain language, for example *"Skip the blog, focus on the checkout API."*
+
+### 6. Answer approvals
+
+Some actions wait for a decision. Answer them in the task's **Interception approval** tab, and review
+past ones under **Guardrails → Approval Records**. To stop answering the same question, add a rule
+under **Guardrails → Interception Rules**.
+
+**Turbo mode** accepts a task's approvals for you. Keep it off outside a lab.
+
+### 7. Review, retest and export
+
+1. Open **Engagements → Findings**. Check the evidence and verification status before you report
+   anything: an unverified finding is a lead, not a result.
+2. After a fix ships, start a retest from the task's **Retests** tab. It records `Still reproducible`,
+   `Fixed` or `Cannot confirm`.
+3. Press **Export** on the Findings page for a single Markdown file, a ZIP with evidence, CSV or JSON.
+
+Whoever receives the ZIP can check it offline, without an ARTEX install:
+
+```bash
+go build -o artex-evidence-verify ./cmd/artex-evidence-verify
+./artex-evidence-verify -sha256 <hash you sent separately> findings.zip
+```
+
+### Other ways to drive it
+
+<details>
+<summary><b>REST API</b></summary>
+
+```bash
+# Sign in. The token is a full operator credential and lasts 7 days.
+read -rs -p 'ARTEX password: ' ARTEX_PASSWORD; echo
+TOKEN=$(jq -n --arg p "$ARTEX_PASSWORD" '{username:"ARTEX",password:$p}' |
+  curl -s http://127.0.0.1:8787/api/auth/login -H 'Content-Type: application/json' -d @- | jq -r .token)
+
+# Create a task
+curl -s http://127.0.0.1:8787/api/tasks \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "Shop staging",
+    "description": "Authorized test of the staging shop. No denial of service.",
+    "goal": "Test https://shop.staging.example.com for broken access control. Success means one customer reading another customer'"'"'s order."
+  }'
+
+# Download the report of task 12, then every finding with its evidence
+curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8787/api/report?task=12' -o report.md
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'http://127.0.0.1:8787/api/exploration/findings/export?scope=all&format=md-zip' -o findings.zip
+```
+
+Export formats: `md-single`, `md-zip`, `csv`, `json`. Scope still has to be approved in the UI.
+
+</details>
+
+<details>
+<summary><b>Claude Code, IDEs and other MCP clients</b></summary>
+
+`artex-mcp-server` lets an MCP client list tasks, read findings, coverage and reports, create tasks
+and start retests. Approvals stay in the web UI on purpose.
+
+```bash
+go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
+```
+
+```json
+{
+  "mcpServers": {
+    "artex": {
+      "command": "/path/to/artex-mcp-server",
+      "env": { "ARTEX_URL": "http://127.0.0.1:8787", "ARTEX_TOKEN": "<token from the API sign-in>" }
+    }
+  }
+}
+```
+
+See [docs/MCP_SERVER.md](docs/MCP_SERVER.md).
+
+</details>
+
+<details>
+<summary><b>Telegram</b></summary>
+
+Connect a bot under **Administration → Chat bot** to list tasks, pause or resume them, read findings
+and answer approvals from your phone. Only chat IDs you allow can use it. See
+[docs/chat-bridge.md](docs/chat-bridge.md).
+
+</details>
+
+<details>
+<summary><b>Your own browser, for targets behind a login</b></summary>
+
+Load `extension/` as an unpacked extension in Chrome or Edge, sign in to the target yourself, and
+capture that session into the traffic store. Steps are under
+[Evidence, not chat logs](#evidence-not-chat-logs).
+
+</details>
+
+### When something does not work
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Task is created but nothing happens | No active model. Press **Set as active** on a profile in **AI & Tools → LLM** |
+| Every connection is refused | Scope is not approved. See [step 4](#4-approve-the-scope) |
+| `goal is too short` or `goal names no target` | Write at least 80 characters and name the target |
+| A target on `localhost` or the Docker host is refused | The sandbox blocks loopback and Docker bridge addresses whatever the scope. Run the lab target on another machine or VM |
+| A target with a private address (`10.x`, `192.168.x`) is refused | Approving its domain is not enough. Add its IP or CIDR under **Overview → Test scope** |
+| `No such image: artex-egress-proxy:local` | The sandbox images were not built. Run the second build command in [Quick start](#quick-start) |
+| `artex` restarts with `self-test failed` | See [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos) |
+| Forgotten password | `./reset-password.sh -m docker`, then `docker compose restart artex` |
+
+More fixes: [INSTALL.md](INSTALL.md#troubleshooting).
+
+---
 
 ## Screenshots
 
@@ -254,7 +424,7 @@ worker remains confined to the intent it claimed.
   - Press **Stop** when done. Everything stays in your local traffic store.
 
   </details>
-- **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
+- **Opt-in shared browser with live view and take-over** (Evidence → Browser): disabled by default
   (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
   `ARTEX_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
   or logins. No anti-bot stealth flags (`AutomationControlled` or `HeadlessChrome` user-agent rewriting)
@@ -366,8 +536,14 @@ worker remains confined to the intent it claimed.
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
-  configured in **System → Settings** with the key encrypted at rest; search can also egress
+  configured in **Administration → System Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
+- **Bundled skills**: playbooks for API recon and testing, nuclei, bbot, white-box code audit, patch
+  diffing, Android surface extraction and evidence handling live in `skills/`. Add your own in the UI.
+- **Notifications and chat bot**: push findings by email, webhook, Telegram, Slack, Microsoft Teams,
+  Feishu, DingTalk or WeCom, and run tasks from Telegram ([docs/chat-bridge.md](docs/chat-bridge.md)).
+- **MCP server for other clients**: `artex-mcp-server` exposes tasks, findings, coverage and reports
+  to Claude Code and IDEs ([docs/MCP_SERVER.md](docs/MCP_SERVER.md)).
 - **Single binary**: the Next.js UI is embedded with `go:embed`; PostgreSQL is the only external
   dependency.
 
@@ -494,7 +670,8 @@ docker compose -f docker-compose.ghcr.yml up -d
 ```
 
 `ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
+example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. Release 0.7.2 contains
+security fixes that the default tag does not have, so set it on a new install. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
 
@@ -631,21 +808,89 @@ UPX is disabled by default: self-extracting binaries may be incompatible with so
 virtualization environments or security policies. Pass `--upx` only after confirming the target
 runtime supports it.
 
+### Kubernetes (Helm)
+
+The chart in `deploy/helm/artex` runs the panel, PostgreSQL and the runner, with one worker pod per
+task. It needs Kubernetes 1.31+, a CNI that enforces NetworkPolicy, and a namespace of its own. Create
+a Secret holding `POSTGRES_PASSWORD` and `ARTEX_RUNNER_TOKEN` first:
+
+```bash
+helm upgrade --install artex deploy/helm/artex -n artex \
+  --set existingSecret=artex-secrets --set images.tag=<release>
+```
+
+Add `--rollback-on-failure` (Helm 4) or `--atomic` (Helm 3) so a failed install does not leave the
+runner without its admission policies. Use a release newer than 0.7.1, and read the notes at the top of
+[values.yaml](deploy/helm/artex/values.yaml) before installing.
+
+### Container sandbox (`ARTEX_SANDBOX=required` default)
+
+> **Breaking change:** `ARTEX_SANDBOX` defaults to `required`. Agent commands
+> (`Bash`, shell, custom command/script tools) execute inside disposable per-task
+> `artex-worker` containers via `artex-runner` rather than on the panel container.
+> If `artex-runner` is unavailable, ARTEX refuses to start tasks and pauses
+> running tasks with no local fallback. To explicitly opt out for local
+> development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
+> `sandbox=off` into each task's event log).
+
+The runner, worker and proxy services are part of `docker-compose.yml` and the
+GHCR compose file. `install.sh` and `update.sh` generate `ARTEX_RUNNER_TOKEN` and
+build the three images:
+
+```bash
+./install.sh          # first install
+./update.sh           # existing checkout
+```
+
+Manual, from a source checkout:
+
+```bash
+# Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
+```
+
+From the published images:
+
+```bash
+# ARTEX_RUNNER_TOKEN must be set in .env.
+docker compose -f docker-compose.ghcr.yml --profile build-only pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+`docker-compose.sandbox.yml` remains as a compatibility overlay for existing
+commands; it is no longer required.
+
+See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
+network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
+
 ---
 
 ## Configuration
 
-**Database** (`config.json`, `ARTEX_PG_DSN`, or `ARTEX_PG_*` environment variables — see [External PostgreSQL](#external-postgresql)):
+Docker reads these from `.env`; a local run reads the environment or `config.json`. Recreate the
+container after a change: `docker compose up -d artex artex-runner`. Most other settings live in the UI.
 
-```json
-{
-  "database": {
-    "host": "127.0.0.1", "port": 5432,
-    "user": "artex", "password": "yourpass",
-    "dbname": "artex", "sslmode": "disable"
-  }
-}
-```
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD` | required | Password of the bundled database |
+| `ARTEX_RUNNER_TOKEN` | required | Shared secret between the panel and the runner |
+| `ARTEX_BIND_ADDR` | `127.0.0.1` | Address the console is published on |
+| `ARTEX_TRUSTED_PROXIES` | empty | Reverse proxies whose `X-Forwarded-For` is trusted |
+| `ARTEX_SECRET_KEY` | `keys/secret.key` | Key that encrypts stored secrets |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | empty | Model key, if you prefer `.env` to the UI |
+| `ARTEX_LLM_PRIVATE_ENDPOINTS` | empty | Local or LAN model servers ARTEX may call, as `host:port` |
+| `ARTEX_SANDBOX` | `required` | Run agent commands in per-task containers |
+| `ARTEX_WORKER_MEMORY_MIB` | `2048` | Memory limit of each worker container |
+| `ARTEX_TASK_BUDGET_TOKENS`, `ARTEX_TASK_BUDGET_TURNS` | unlimited | Spending cap for a whole task |
+| `ARTEX_NOISE_PROFILE` | `off` | Request pacing: `quiet`, `balanced` or `aggressive` |
+| `ARTEX_SHARED_BROWSER` | off | Live browser view with operator take-over |
+| `ARTEX_UPDATE_CHECK` | off | Check GitHub for a newer release once a day |
+
+[.env.example](.env.example) documents these and more. The sections below cover the details.
+
+### LLM providers
 
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
@@ -658,13 +903,8 @@ runtime supports it.
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
 (for example `https://api.openai.com/v1`).
 
-**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
-object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
-fields it already controls, including `store` and `prompt_cache_key`. For example, an
-approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
-using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
-Choose the model and access-program value from the linked guide; the UI does not infer a
-program from a model name. Test the connection before using the profile.
+<details>
+<summary><b>OpenAI-compatible gateways</b></summary>
 
 **OpenAI-compatible gateways**: any provider that serves an OpenAI-style
 `/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
@@ -674,7 +914,25 @@ catalog (`GET /v1/models`) and pick a model; models the provider adds later appe
 next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
 console.
 
-**Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
+</details>
+
+<details>
+<summary><b>OpenAI Responses: extra arguments</b></summary>
+
+**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
+object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
+fields it already controls, including `store` and `prompt_cache_key`. For example, an
+approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
+using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
+Choose the model and access-program value from the linked guide; the UI does not infer a
+program from a model name. Test the connection before using the profile.
+
+</details>
+
+<details>
+<summary><b>Bedrock gateway</b></summary>
+
+**Bedrock gateway**: select **Bedrock gateway** in AI & Tools → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
 bearer-token authentication. Enter the gateway's base URL (for example,
 `https://gateway.example.com/bedrock`), the full Bedrock model ID, and the token
@@ -698,18 +956,103 @@ For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
 `ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
 
-**Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
-store cold task packages in an S3-compatible bucket and release their local
-package space after verification. Existing local archives remain usable. See
-[Task archive storage](docs/task-archive-storage.md) for configuration, permissions,
-integrity checks, temporary disk requirements and recovery.
+</details>
+
+### Multi-provider workers
+
+In **AI & Tools → LLM**, configure the profiles you want to use. In **Administration → System Settings**,
+set the concurrent worker count to at least **2** before starting a task (the count
+applies to subsequently started tasks). In **AI & Tools → Agent → Worker**, leave the
+model set to follow the task; a fixed Worker model takes precedence over rotation.
+
+When creating a task, select both profiles in **LLM config chain**, arrange their
+order, and enable **Enable multi-LLM worker rotation**. For an existing task, open
+its LLM config control, change the switch or profile order, and save.
+
+Rotation assigns successive worker intents A, B, A, B, regardless of completion
+order. Separate intents can run concurrently on different providers; each intent
+keeps its selected provider unless it fails over. Planner and other unbound roles
+continue using the task's current profile. Turning rotation off restores ordered
+task-level failover. An excluded provider is skipped, so an intent pinned to an
+exhausted profile falls back to the task's current profile instead of retrying it;
+rotation keeps cycling the whole list and does not rebalance around a dead provider.
+Saving the chain resets their failure state. Changes do not interrupt in-flight
+calls. The rotation cursor starts again after a server restart and saving the chain
+does not reset it; the profile order and switch remain persisted.
+
+The task creation and `PUT /api/tasks/{id}/llm` APIs accept `llm_rotate: true` alongside
+the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its value.
+
+### Limits, pacing and safety
 
 **Concurrency**: work agents per task, in "System Settings" (default 3).
+
+<details>
+<summary><b>Run budgets</b></summary>
+
+**Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
+task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
+`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
+started when the remaining task budget cannot cover its estimated cost (the average of finished
+workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
+tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal
+judgment, and workers may only write back. The task then ends `done` if its goals are met, else
+`timeout`. A normal planner round is only started when the remaining budget covers the planner
+estimate and the next worker's; once spend exceeds the task budget plus the reserve, the final
+planner round is skipped and the task settles without a final goal judgment (`timeout`).
+Practical floor: below 50,000 tokens no worker starts; 50,000-70,000 typically gives one
+worker then wrap-up; pick well above 70,000 for real exploration. Planner, worker, judge, and
+compactor rows in `llm_usage` are counted back into the cap when a ledger is created, including
+after a restart and after a revived run drops its ledger. A restored task already inside the
+wrap-up reserve does not get another worker: only that reserve remains, and the run wraps up.
+Automatic revival from agent tools (`set_goals`, `add_intent`) refuses timed-out, settling and
+budget-exhausted tasks; an operator resume from the console or the chat still works while no run
+budget is exhausted.
+Chat, goal decomposition, and side questions are stored on the same task and are not counted.
+The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
+from the defaults until a worker finishes in this process.
+
+</details>
+
+<details>
+<summary><b>Noise profile and low-and-slow guidance</b></summary>
+
+**Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
+(WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
+no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
+flight), `aggressive` = 20 req/s (burst 40, 4 in flight). A profile adds jitter, backs off on
+429/503 (honours `Retry-After`, bounded retries, GET/HEAD/OPTIONS only), deduplicates identical
+in-flight GETs and caches them briefly (60/30/10 s; never POST/PUT/PATCH/DELETE), and logs a
+per-host noise line each minute. `ARTEX_TARGET_USER_AGENT` sets a User-Agent on target requests
+that carry none. With traffic capture on, Bash commands that use the proxy (curl, wget,
+python-requests) are paced too, per host by the same rate and jitter, and counted in the same
+per-host lines. The in-flight caps, retries and cache apply only to ARTEX's own requests. This is
+best effort, not a security boundary. Raw scanners such as nmap are not paced, and neither is a
+command that bypasses the proxy (`--noproxy`, a removed proxy variable). With capture off,
+nothing launched from Bash is paced. The low-and-slow prompt block supplies the rate flags in
+every case.
+The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
+per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+
+**Low-and-slow agent guidance (off by default)**: when a noise profile is set, the planner, worker,
+main agent and chat agents receive a code-owned prompt block with the profile's per-host limits and
+exact rate/delay flags for the installed scanners. It tells them to test one host at a time, back
+off on 429/503 and never raise the rate to meet a deadline.
+
+</details>
+
+<details>
+<summary><b>Untrusted-output boundary</b></summary>
 
 **Untrusted-output boundary (on by default)**: tool results for the worker, planner, chat and main
 agent are framed between nonce-tagged markers so the model treats them as data, not instructions.
 Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
+
+</details>
+
+<details>
+<summary><b>Polling and failure loops</b></summary>
 
 **Polling and failure loops**: a worker that repeats the same read-only Bash or WebFetch call, with
 a sleep between the calls, and gets the same response pauses for operator input. The same guard
@@ -747,22 +1090,10 @@ call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same defaul
 an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
 Bash or WebFetch matching.
 
-**Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
-(WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
-no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
-flight), `aggressive` = 20 req/s (burst 40, 4 in flight). A profile adds jitter, backs off on
-429/503 (honours `Retry-After`, bounded retries, GET/HEAD/OPTIONS only), deduplicates identical
-in-flight GETs and caches them briefly (60/30/10 s; never POST/PUT/PATCH/DELETE), and logs a
-per-host noise line each minute. `ARTEX_TARGET_USER_AGENT` sets a User-Agent on target requests
-that carry none. With traffic capture on, Bash commands that use the proxy (curl, wget,
-python-requests) are paced too, per host by the same rate and jitter, and counted in the same
-per-host lines. The in-flight caps, retries and cache apply only to ARTEX's own requests. This is
-best effort, not a security boundary. Raw scanners such as nmap are not paced, and neither is a
-command that bypasses the proxy (`--noproxy`, a removed proxy variable). With capture off,
-nothing launched from Bash is paced. The low-and-slow prompt block supplies the rate flags in
-every case.
-The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
-per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+</details>
+
+<details>
+<summary><b>DNS enrichment egress</b></summary>
 
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
 through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
@@ -771,36 +1102,36 @@ through the recording proxy, so a configured HTTP proxy neither carries nor hide
 entries restricts it to those resolvers. Without a usable resolver, enrichment stays disabled
 instead of falling back to a public resolver.
 
+</details>
+
+<details>
+<summary><b>Scanner User-Agent</b></summary>
+
 **Scanner User-Agent (opt-in per task)** adds a stable ARTEX User-Agent to supported
 target requests so defenders can correlate them with an approved assessment. See the
 [configuration and WAF triage guide](docs/scanner-user-agent.md).
 
-**Low-and-slow agent guidance (off by default)**: when a noise profile is set, the planner, worker,
-main agent and chat agents receive a code-owned prompt block with the profile's per-host limits and
-exact rate/delay flags for the installed scanners. It tells them to test one host at a time, back
-off on 429/503 and never raise the rate to meet a deadline.
+</details>
 
-**Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
-task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
-`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
-started when the remaining task budget cannot cover its estimated cost (the average of finished
-workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
-tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal
-judgment, and workers may only write back. The task then ends `done` if its goals are met, else
-`timeout`. A normal planner round is only started when the remaining budget covers the planner
-estimate and the next worker's; once spend exceeds the task budget plus the reserve, the final
-planner round is skipped and the task settles without a final goal judgment (`timeout`).
-Practical floor: below 50,000 tokens no worker starts; 50,000-70,000 typically gives one
-worker then wrap-up; pick well above 70,000 for real exploration. Planner, worker, judge, and
-compactor rows in `llm_usage` are counted back into the cap when a ledger is created, including
-after a restart and after a revived run drops its ledger. A restored task already inside the
-wrap-up reserve does not get another worker: only that reserve remains, and the run wraps up.
-Automatic revival from agent tools (`set_goals`, `add_intent`) refuses timed-out, settling and
-budget-exhausted tasks; an operator resume from the console or the chat still works while no run
-budget is exhausted.
-Chat, goal decomposition, and side questions are stored on the same task and are not counted.
-The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
-from the defaults until a worker finishes in this process.
+### Storage and startup
+
+**Database** (`config.json`, `ARTEX_PG_DSN`, or `ARTEX_PG_*` environment variables — see [External PostgreSQL](#external-postgresql)):
+
+```json
+{
+  "database": {
+    "host": "127.0.0.1", "port": 5432,
+    "user": "artex", "password": "yourpass",
+    "dbname": "artex", "sslmode": "disable"
+  }
+}
+```
+
+**Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
+store cold task packages in an S3-compatible bucket and release their local
+package space after verification. Existing local archives remain usable. See
+[Task archive storage](docs/task-archive-storage.md) for configuration, permissions,
+integrity checks, temporary disk requirements and recovery.
 
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).
@@ -935,7 +1266,7 @@ that is not a trusted proxy; from any other peer the header is ignored. Trust on
 a trusted peer can claim any client address.
 
 **Security headers**: every response carries `X-Content-Type-Options: nosniff`, a same-origin
-referrer policy and a `frame-ancestors 'self'` CSP; console documents additionally get a
+referrer policy and a CSP that limits framing (`frame-ancestors 'self'`) and image sources; console documents additionally get a
 `Permissions-Policy` and COOP/CORP. `Strict-Transport-Security` is sent only when the request is
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
@@ -972,6 +1303,16 @@ content before sharing.
 
 See [Reviewing a published vulnerability advisory](docs/operator-advisory-review.md) for the
 CVE and GHSA review workflow.
+
+### Resetting the password
+
+```bash
+./reset-password.sh -m docker      # Docker; prompts for the new password (12 characters or more)
+./reset-password.sh                # local install, reads config.json or ARTEX_PG_DSN
+docker compose restart artex       # required: the running server keeps the old password state
+```
+
+Every open session is signed out.
 
 ### Backups
 
@@ -1202,7 +1543,23 @@ backup and key rotation see [docs/OPS.md](docs/OPS.md).
 Please report vulnerabilities privately through GitHub Security Advisories; see
 [SECURITY.md](SECURITY.md).
 
-Operational security properties:
+### Before you put it on a network
+
+ARTEX can run offensive tools and stores credentials and findings, so treat its host as sensitive.
+
+- [ ] **Keep the console on loopback.** Leave `ARTEX_BIND_ADDR=127.0.0.1` and use an SSH tunnel or an
+  [HTTPS reverse proxy](#reverse-proxy-deployment-https--exposing-only-443). With `0.0.0.0`, the
+  password and session token cross the network unencrypted.
+- [ ] **Restrict `.env`.** Run `chmod 600 .env`. It holds the database password and the runner token.
+- [ ] **Use a dedicated host or VM.** `artex-runner` mounts the Docker socket, which amounts to root
+  on that machine.
+- [ ] **Keep isolation on.** Do not set `ARTEX_SANDBOX=off` or `ARTEX_ALLOW_UNISOLATED=1` outside
+  development.
+- [ ] **Back up `keys/` separately from the database.** Without `secret.key`, stored secrets cannot be
+  recovered.
+- [ ] **Stay on the latest release.** Only the latest release line gets security fixes.
+
+### Built-in protections
 
 - **Secrets at rest**: LLM keys/proxies/gateway headers, MCP environment, task credentials, notification config,
   the chat bot token,
@@ -1282,45 +1639,3 @@ This project is provided "as is", without any express or implied warranty. The a
 contributors are not liable for any direct or indirect loss, data loss, system damage or legal
 dispute caused by the use of this tool (whether used properly or not). **Downloading, installing or
 using this project means you have read, understood and agreed to all of the above terms.**
-
-## Container Sandbox (`ARTEX_SANDBOX=required` default)
-
-> **Breaking change:** `ARTEX_SANDBOX` defaults to `required`. Agent commands
-> (`Bash`, shell, custom command/script tools) execute inside disposable per-task
-> `artex-worker` containers via `artex-runner` rather than on the panel container.
-> If `artex-runner` is unavailable, ARTEX refuses to start tasks and pauses
-> running tasks with no local fallback. To explicitly opt out for local
-> development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
-> `sandbox=off` into each task's event log).
-
-The runner, worker and proxy services are part of `docker-compose.yml` and the
-GHCR compose file. `install.sh` and `update.sh` generate `ARTEX_RUNNER_TOKEN` and
-build the three images:
-
-```bash
-./install.sh          # first install
-./update.sh           # existing checkout
-```
-
-Manual, from a source checkout:
-
-```bash
-# Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose up -d
-```
-
-From the published images:
-
-```bash
-# ARTEX_RUNNER_TOKEN must be set in .env.
-docker compose -f docker-compose.ghcr.yml --profile build-only pull
-docker compose -f docker-compose.ghcr.yml up -d
-```
-
-`docker-compose.sandbox.yml` remains as a compatibility overlay for existing
-commands; it is no longer required.
-
-See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
-network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
